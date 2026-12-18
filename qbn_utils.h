@@ -12,6 +12,17 @@
 #   define STD_C99 199901L
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+//   https://gcc.gnu.org/onlinedocs/gcc-4.7.2/gcc/Function-Attributes.html
+#    ifdef __MINGW_PRINTF_FORMAT
+#        define QBN_PRINTF_FMT(STRING_INDEX, FIRST_TO_CHECK) __attribute__ ((format (__MINGW_PRINTF_FORMAT, STRING_INDEX, FIRST_TO_CHECK)))
+#    else
+#        define QBN_PRINTF_FMT(STRING_INDEX, FIRST_TO_CHECK) __attribute__ ((format (printf, STRING_INDEX, FIRST_TO_CHECK)))
+#    endif // __MINGW_PRINTF_FORMAT
+#else // TODO: implement QBN_PRINTF_FORMAT for MSVC
+#    define QBN_PRINTF_FMT(STRING_INDEX, FIRST_TO_CHECK)
+#endif
+
 #ifndef QBN_MALLOC
 #   define QBN_MALLOC(size) malloc(size)
 #endif // QBN_MALLOC
@@ -59,15 +70,27 @@ typedef unsigned short     u16;
 typedef unsigned int       u32;
 typedef unsigned long long u64;
 
+typedef struct {
+    const char *data;
+    u32         size;
+} String_View;
+
+typedef struct {
+    u8  *data;
+    u32 length;
+    u32 size;
+} String_Builder;
+
 #ifdef QBN_VULKAN_UTILS
 #   define VkDeviceSize(x) ((VkDeviceSize)x)
 #endif // QBN_VULKAN_UTILS
 
-#ifdef QBN_UTILS_TIME
-typedef struct timespec    Time_Spec;
+#ifdef QBN_TIME_UTILS
+typedef struct timespec Time_Spec;
 
 #define timespec_elapsed_getf(start, end) \
-(f32(end.tv_sec - start.tv_sec) + f32(end.tv_nsec - start.tv_nsec) / 1000000000.0f)
+    (f32(end.tv_sec - start.tv_sec) + f32(end.tv_nsec - start.tv_nsec) / 1000000000.0f)
+#define timespec_seconds_getd(timespec) (f64(timespec.tv_sec) + f64(timespec.tv_nsec) / 1000000000.0)
 #endif // QBN_TIME_UTILS
 
 #define u8(x)  ((u8)(x))
@@ -129,9 +152,9 @@ static_assert(UINT64_MAX == U64_MAX);
 #define panic() panicf("Panic!")
 
 // NOTE: taken from https://github.com/tsoding/nob.h
-#ifndef DA_INIT_CAP
-#define DA_INIT_CAP 64
-#endif // DA_INIT_CAP
+#ifndef DA_INIT_SIZE
+#define DA_INIT_SIZE 64
+#endif // DA_INIT_SIZE
 
 #ifdef __cplusplus
 #define decltype_cast(T) (decltype(T))
@@ -139,67 +162,59 @@ static_assert(UINT64_MAX == U64_MAX);
 #define decltype_cast(T)
 #endif // __cplusplus
 
-#define da_reserve(da, expected_capacity)                                              \
-    do {                                                                               \
-        if ((expected_capacity) > (da)->capacity) {                                    \
-            if ((da)->capacity == 0) {                                                 \
-                (da)->capacity = DA_INIT_CAP;                                          \
-            }                                                                          \
-            while ((expected_capacity) > (da)->capacity) {                             \
-                (da)->capacity *= 2;                                                   \
-            }                                                                          \
-            (da)->items = decltype_cast((da)->items)QBN_REALLOC((da)->items, (da)->capacity * sizeof(*(da)->items)); \
-            assert((da)->items != NULL && "No memory available");                      \
-        }                                                                              \
+#define da_reserve(da, expected_size)                                       \
+    do {                                                                    \
+        if ((expected_size) > (da)->size) {                                 \
+            if ((da)->size == 0) {                                          \
+                (da)->size = DA_INIT_SIZE;                                  \
+            }                                                               \
+            while ((expected_size) > (da)->size) {                          \
+                (da)->size *= 2;                                            \
+            }                                                               \
+            (da)->items = decltype_cast((da)->items)QBN_REALLOC((da)->items,\
+                                        (da)->size * sizeof(*(da)->items)); \
+            assert((da)->items != NULL && "No memory available");           \
+        }                                                                   \
     } while (0)
 
 // Append an item to a dynamic array
 #define da_append(da, item)                  \
     do {                                     \
-        da_reserve((da), (da)->count + 1);   \
-        (da)->items[(da)->count++] = (item); \
+        da_reserve((da), (da)->length + 1);  \
+        (da)->items[(da)->length++] = (item);\
     } while (0)
 
-#define da_free(da) QBN_FREE((da).items)
+#define da_free(da) QBN_FREE((da).data)
 
 // Append several items to a dynamic array
-#define da_append_many(da, new_items, new_items_count)                                          \
+#define da_append_many(da, new_items, new_items_length)                                         \
     do {                                                                                        \
-        da_reserve((da), (da)->count + (new_items_count));                                      \
-        memcpy((da)->items + (da)->count, (new_items), (new_items_count)*sizeof(*(da)->items)); \
-        (da)->count += (new_items_count);                                                       \
+        da_reserve((da), (da)->length + (new_items_length));                                    \
+        memcpy((da)->data + (da)->length, (new_items), (new_items_length)*sizeof(*(da)->data)); \
+        (da)->length += (new_items_length);                                                     \
     } while (0)
 
 #define da_resize(da, new_size)     \
     do {                            \
         da_reserve((da), new_size); \
-        (da)->count = (new_size);   \
+        (da)->length = (new_size);  \
     } while (0)
 
-#define da_pop(da) (da)->items[(assert((da)->count > 0), --(da)->count)]
-#define da_first(da) (da)->items[(assert((da)->count > 0), 0)]
-#define da_last(da) (da)->items[(assert((da)->count > 0), (da)->count-1)]
-#define da_remove_unordered(da, i)                   \
-    do {                                             \
-        u64 j = (i);                                 \
-        assert(j < (da)->count);                     \
-        (da)->items[j] = (da)->items[--(da)->count]; \
+#define da_pop(da) (da)->data[(assert((da)->length > 0), --(da)->length)]
+#define da_first(da) (da)->data[(assert((da)->length > 0), 0)]
+#define da_last(da) (da)->data[(assert((da)->length > 0), (da)->length-1)]
+#define da_remove_unordered(da, i)                  \
+    do {                                            \
+        u64 j = (i);                                \
+        assert(j < (da)->length);                   \
+        (da)->data[j] = (da)->data[--(da)->length]; \
     } while(0)
 
-#define da_foreach(type, it, da) for (type *it = (da)->items; it < (da)->items + (da)->count; ++it)
+#define da_foreach(type, it, da) for (type *it = (da)->data; it < (da)->data + (da)->length; ++it)
 #define min(a,b) (((a)<(b))?(a):(b))
 #define max(a,b) (((a)>(b))?(a):(b))
 #define clamp(min, max, value) ((value)<(min)?(min):(value)>(max)?(max):(value))
 
-// NOTE: logging utility
-typedef enum {
-    LOG_SILENT,
-    LOG_TRACE,
-    LOG_INFO,
-    LOG_WARN,
-    LOG_ERROR,
-    LOG_SUCCESS,
-} Log_Level;
 
 static inline s16 clamp_s16(s16 min, s16 max, s16 value) {
     if (value < min) return min;
@@ -308,16 +323,45 @@ static inline u64 sdbm_hash(void const *data, u32 size) {
     return hash;
 }
 
-#ifdef QBN_UTILS_IMPLEMENTATION
+void string_builder_fmt(String_Builder *sb, const char *fmt, ...) QBN_PRINTF_FMT(2, 3);
 
-/* NOTE: this is to prevent errors from occuring when QBN_UTILS_IMPLEMENTATION
- *              is defined above files that include this header.
- */
-#ifndef QBN_UTILS_IMPLEMENTATION_
-#define QBN_UTILS_IMPLEMENTATION_
+#ifdef QBN_LOG_DISABLE
+#  define debug_log(level, fmt, ...)
+#  define debug_log_raw(level, fmt, ...)
+#  define debug_assert(condition)
+#  define debug_assertf(condition, fmt, ...)
+#else
 
-/* INFO: to enable ansi colors define 'QBN_LOG_COLORS'
- */
+#ifndef log_supported_str
+#define log_supported_str(supported)                    \
+    (supported                                          \
+    ? QBN_LOG_COLOR_GREEN"SUPPORTED"QBN_LOG_COLOR_CLEAR \
+    : QBN_LOG_COLOR_RED"UNSUPPORTED"QBN_LOG_COLOR_CLEAR)
+#endif // log_supported_str
+
+#ifndef debug_log
+#define debug_log(level, fmt, ...)                \
+    do {                                          \
+        debug_log_raw(level, fmt, ##__VA_ARGS__); \
+        printf("\n");                             \
+    } while (0)
+#endif // debug_log
+
+#ifndef debug_assert
+#  define debug_assert(condition)                   \
+    do {                                            \
+        if (!(condition)) panicf("assertion error");\
+    } while (0)
+#endif // debug_assert
+
+#ifndef debug_assertf
+#  define debug_assertf(condition, fmt, ...)         \
+    do {                                             \
+        if (!(condition)) panicf(fmt, ##__VA_ARGS__);\
+    } while (0)
+#endif // debug_assertf
+
+
 #ifdef QBN_ENABLE_LOG_COLORS
 #   define QBN_LOG_COLOR_MAGENTA ANSI_MAGENTA
 #   define QBN_LOG_COLOR_BLUE    ANSI_BLUE
@@ -334,26 +378,31 @@ static inline u64 sdbm_hash(void const *data, u32 size) {
 #   define QBN_LOG_COLOR_CLEAR
 #endif
 
-#define log_supported_str(supported)                    \
-    (supported                                          \
-    ? QBN_LOG_COLOR_GREEN"SUPPORTED"QBN_LOG_COLOR_CLEAR \
-    : QBN_LOG_COLOR_RED"UNSUPPORTED"QBN_LOG_COLOR_CLEAR)
+// NOTE: logging utility
+typedef enum {
+    LOG_SILENT,
+    LOG_TRACE,
+    LOG_INFO,
+    LOG_WARN,
+    LOG_ERROR,
+    LOG_SUCCESS,
+} Log_Level;
 
-#if defined(QBN_LOG_DISABLE)
-#  define debug_log(level, fmt, ...)
-#  define debug_log_raw(level, fmt, ...)
-#  define debug_assert(condition)
-#  define debug_assertf(condition, fmt, ...)
-#else
-#  define debug_assert(condition)                 \
-    do {                                          \
-        if (!(condition)) panicf("assertion error");\
-    } while (0)
-#  define debug_assertf(condition, fmt, ...)       \
-    do {                                           \
-        if (!(condition)) panicf(fmt, ##__VA_ARGS__);\
-    } while (0)
-static inline void debug_log_raw(Log_Level level, const char *fmt, ...) {
+void debug_log_raw(Log_Level level, const char *fmt, ...) QBN_PRINTF_FMT(2, 3);;;
+// void string_builder();
+#endif
+
+#endif // QBN_UTILS
+
+#ifdef QBN_UTILS_IMPLEMENTATION
+// void string_builder_fmt(String_Buirder *sb, const char *fmt, ...) {
+//     unused(sb);
+//     unused(fmt);
+//     implement();
+// }
+
+#ifndef QBN_LOG_DISABLE
+void debug_log_raw(Log_Level level, const char *fmt, ...) {
     if (level != LOG_SILENT) {
         printf("[");
         switch (level) {
@@ -384,15 +433,8 @@ static inline void debug_log_raw(Log_Level level, const char *fmt, ...) {
     }
     va_end(args);
 }
-#define debug_log(level, fmt, ...)              \
-    do {                                        \
-        debug_log_raw(level, fmt, ##__VA_ARGS__); \
-        printf("\n");                           \
-    } while (0)
-#endif
+#endif // QBN_LOG_DISABLE
 
-#endif // QBN_UTILS_IMPLEMENTATION_
 
 #endif // QBN_UTILS_IMPLEMENTATION
-#endif // QBN_UTILS
 
